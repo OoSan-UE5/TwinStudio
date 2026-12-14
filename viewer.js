@@ -643,6 +643,8 @@ function pickPoint(cursor,view,canvas=cloud) {
     if (along < -radius || Math.hypot(...sub(delta,scale(ray,along)))>radius+Math.max(0,along)*footprint) continue;
     drawPoints(part);
   }
+  if (window.TwinSplats) TwinSplats.pick(view,cursor,[canvas.width/pickSize,canvas.height/pickSize],
+    Math.max(3,+$('size').value*canvas.width/Math.max(1,canvas.clientWidth)));
   const pixels = new Float32Array(pickSize*pickSize*4);
   gl.readPixels(0,0,pickSize,pickSize,gl.RGBA,gl.FLOAT,pixels);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
@@ -1643,7 +1645,7 @@ pointer(cloud,(dx,dy,button,shift) => {
   }
   if (syncPhoto && selected?.xyz) camera.target=selected.xyz.slice();
   syncPhoto=false;
-  if (button===2 || shift) {
+  if (button===2) {
     const {r,u} = frame(camera.yaw,camera.pitch);
     const step = camera.distance/Math.max(100,cloud.clientHeight);
     camera.target=add(camera.target,scale(add(scale(r,-dx),scale(u,dy)),step));

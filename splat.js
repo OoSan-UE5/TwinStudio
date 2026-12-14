@@ -86,7 +86,33 @@ onmessage=e=>{
   postMessage({order,dir:m.dir},[order.buffer]);
 };`;
 
+// Picking draws each visible splat center as a point into viewer.js's 25×25 pick target,
+// so clicking, Z→S focus, wheel zoom and measurement work on 3DGS too.
+const pickSource = slabVertex+`
+precision highp usampler2D;
+uniform usampler2D data;
+uniform mat4 mvp;
+uniform mat3 orient;
+uniform vec3 pivot;
+uniform vec2 center, crop;
+uniform float size;
+flat out vec3 xyz;
+void main() {
+  uint index=uint(gl_VertexID);
+  uvec4 a=texelFetch(data,ivec2(int(index%${ROW}u)*2,int(index/${ROW}u)),0);
+  vec3 p=pivot+orient*(uintBitsToFloat(a.xyz)-pivot);
+  vec4 c=mvp*vec4(p,1.);
+  c.xy=(c.xy-center*c.w)*crop;
+  // Skip faint splats so a click lands on surfaces, not on haze.
+  gl_Position=(inSlab(p) && (a.w>>24)>=64u) ? c : vec4(2.,2.,2.,1.);
+  gl_PointSize=size;
+  xyz=p;
+}`;
 const shader = program(gl,vertex,fragment);
+const picking = program(gl,pickSource,pickFragment);
+const pu2 = Object.fromEntries(['data','mvp','orient','pivot','center','crop','size','slabs[0]','slabCount']
+  .map(n => [n,uniform(gl,picking,n)]));
+const emptyVao = gl.createVertexArray();
 const u = Object.fromEntries(['data','mvp','eye','right','up','forward','pivot','orient','focal','viewport',
   'slabs[0]','slabCount','tone'].map(n => [n,uniform(gl,shader,n)]));
 const quad = gl.createBuffer();
@@ -243,11 +269,34 @@ function draw(view,ratio) {
   return drawn;
 }
 
+// Called by pickPoint() with the pick target bound and cleared.
+function pick(view,cursor,crop,size) {
+  for (const set of sets.values()) {
+    if (hiddenScans.has(set.file.scans[0])) continue;
+    const {m,pivot} = placement(set.file);
+    gl.useProgram(picking);
+    gl.uniformMatrix4fv(pu2.mvp,false,matrix(view));
+    gl.uniformMatrix3fv(pu2.orient,true,m);
+    gl.uniform3fv(pu2.pivot,pivot);
+    gl.uniform2fv(pu2.center,cursor);
+    gl.uniform2fv(pu2.crop,crop);
+    gl.uniform1f(pu2.size,size);
+    setSlab(pu2);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D,set.texture);
+    gl.uniform1i(pu2.data,0);
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.POINTS,0,set.count);
+    gl.bindVertexArray(null);
+    gl.bindTexture(gl.TEXTURE_2D,null);
+  }
+}
+
 function total() {
   let n = 0;
   for (const set of sets.values()) n += set.count;
   return n;
 }
 
-window.TwinSplats = {sync,draw,active,total};
+window.TwinSplats = {sync,draw,active,total,pick};
 })();
