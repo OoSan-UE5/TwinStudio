@@ -52,3 +52,9 @@ PowerShellで実行する場合は、すべてのTwinStudioウィンドウを閉
 3. 保存先に新しいファイル名を指定します。
 
 元E57の点を順に読み、対象点を間引かずに保存します。点のフィールド、残ったスキャンの姿勢、埋め込み画像とその撮影姿勢を保持します。点が残らなかったスキャンと画像の関連付けは解除されます。元ファイルは読み取り専用で扱い、別名保存します。
+
+## ライセンス
+
+GNU General Public License v3.0（GPL-3.0）です。詳しくは [LICENSE](LICENSE) を参照してください。
+
+TwinStudio は PyQt5（GPL v3）、PyQtWebEngine、numpy、pye57、laspy、pyquaternion を利用しています。各ライブラリはそれぞれのライセンスに従います。
