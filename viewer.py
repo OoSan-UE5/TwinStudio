@@ -34,7 +34,7 @@ PILOT_STRIDE = 512
 CACHE_FORMAT = 3
 SPLAT_FORMAT = 1
 CACHE = HERE / "cache"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 def clear_cache(cache_root=CACHE):
