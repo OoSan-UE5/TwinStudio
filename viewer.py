@@ -518,7 +518,7 @@ class Scene:
         single = self.datasets[0] if len(self.datasets) == 1 else None
         return dict(key=self.key, name=", ".join(f["name"] for f in files), files=files,
                     canExportE57=bool(single and single.is_e57), scans=scans, images=images, cell=CELL,
-                    total=sum(d.total for d in self.datasets), processed=sum(d.processed for d in self.datasets),
+                    total=sum(d.total for d in self.datasets), processed=sum(d.processed for d in self.datasets if not d.is_splat),
                     error=" / ".join(errors) or None, preview=preview,
                     bounds=[low.tolist(), high.tolist()] if np.isfinite(low).all() else None,
                     origin=self.origin, ready=all(d.tiles is not None for d in self.datasets))
