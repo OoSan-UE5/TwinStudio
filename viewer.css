@@ -60,3 +60,17 @@ canvas{display:block;width:100%;height:100%;position:absolute;inset:0;touch-acti
 footer{border-top:1px solid var(--line);white-space:nowrap;overflow:hidden}
 [hidden]{display:none!important}
 #scans .file-row{display:flex;align-items:center;gap:6px;margin-top:4px}#scans .file-row label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}#scans .file-remove{padding:0 7px;line-height:18px;min-width:0}#scans label.nested{padding-left:18px}
+header .header-actions{display:flex;align-items:center;gap:8px;flex:none}
+.button-group{display:flex}.button-group button:first-child{border-radius:5px 0 0 5px}.button-group button+button{border-radius:0 5px 5px 0;margin-left:-1px}
+.button-group button:hover,.button-group button:focus-visible{position:relative;z-index:1}
+button.primary{background:#1d4743;border-color:#2e7067}button.primary:hover{background:#235650}
+#settingsMenu{position:relative}
+#settingsMenu summary{list-style:none;cursor:pointer;width:34px;height:33px;display:grid;place-items:center;border:1px solid #3d4a58;border-radius:5px;background:#222c36;font-size:16px;color:var(--dim)}
+#settingsMenu summary::-webkit-details-marker{display:none}
+#settingsMenu summary:hover,#settingsMenu summary:focus-visible,#settingsMenu[open] summary{border-color:var(--accent);color:var(--ink)}
+#settingsMenu .menu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:220px;display:grid;gap:8px;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 10px 28px #000a}
+#languageSetting{display:flex;align-items:center;gap:6px;margin-left:4px;color:var(--dim);font-size:13px}
+/* The label stays "Language" in every UI language so anyone can find it. */
+#languageSetting .language-label::before{content:"Language"}
+#languageSetting select{padding:5px 8px}
+#settingsMenu .menu-item{width:100%;text-align:left}

@@ -12,10 +12,19 @@
 <header>
   <div class="brand"><span class="mark" aria-hidden="true">◈</span> TwinStudio</div>
   <span id="file">ファイルを開く</span>
-  <button id="clearCache" type="button" disabled>キャッシュをクリア</button>
-  <button id="open">点群を開く…</button>
-  <button id="addCloud" type="button" title="Ctrl+Shift+O / Ctrl を押しながらドロップ" disabled>点群を追加…</button>
-  <details id="settingsMenu"><summary>設定</summary><label id="languageSetting" for="languageSelect">言語 <select id="languageSelect" aria-label="Language"><option value="ja">日本語</option><option value="en">English</option></select></label></details>
+  <div class="header-actions">
+    <div class="button-group">
+      <button id="open" class="primary" type="button" title="Ctrl+O">点群を開く…</button>
+      <button id="addCloud" type="button" title="点群を追加（Ctrl+Shift+O / Ctrl を押しながらドロップ）" aria-label="点群を追加（Ctrl+Shift+O / Ctrl を押しながらドロップ）" disabled><span aria-hidden="true">＋</span> 追加</button>
+    </div>
+    <label id="languageSetting" for="languageSelect"><span class="language-label" aria-hidden="true"></span><select id="languageSelect" aria-label="Language"><option value="ja">日本語</option><option value="en">English</option></select></label>
+    <details id="settingsMenu">
+      <summary title="設定" aria-label="設定"><span aria-hidden="true">⚙</span></summary>
+      <div class="menu">
+        <button id="clearCache" class="menu-item" type="button" disabled>キャッシュをクリア…</button>
+      </div>
+    </details>
+  </div>
 </header>
 <div id="progress"><i></i></div>
 <main>
