@@ -69,6 +69,8 @@ button.primary{background:#1d4743;border-color:#2e7067}button.primary:hover{back
 #settingsMenu summary::-webkit-details-marker{display:none}
 #settingsMenu summary:hover,#settingsMenu summary:focus-visible,#settingsMenu[open] summary{border-color:var(--accent);color:var(--ink)}
 #settingsMenu .menu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:220px;display:grid;gap:8px;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 10px 28px #000a}
-#settingsMenu .menu label{display:flex;align-items:center;justify-content:space-between;gap:12px}
-#settingsMenu .menu hr{border:0;border-top:1px solid var(--line);margin:2px 0}
+#languageSetting{display:flex;align-items:center;gap:6px;margin-left:4px;color:var(--dim);font-size:13px}
+/* The label stays "Language" in every UI language so anyone can find it. */
+#languageSetting .language-label::before{content:"Language"}
+#languageSetting select{padding:5px 8px}
 #settingsMenu .menu-item{width:100%;text-align:left}
