@@ -25,12 +25,14 @@ sys.path.insert(0, str(HERE / "packages"))
 import numpy as np
 from pye57 import E57, libe57
 from export_e57 import export_e57
+from splat_io import GPU_RECORD, is_splat_file, pack_gpu, splat_chunks, splat_count
 
 CELL = 8
 RECORD_SIZE = 16
 POINT = np.dtype([("xyz", "<f4", (3,)), ("rgba", "u1", (4,))])
 PILOT_STRIDE = 512
 CACHE_FORMAT = 3
+SPLAT_FORMAT = 1
 CACHE = HERE / "cache"
 VERSION = "0.3.0"
 
@@ -57,10 +59,10 @@ def clear_cache(cache_root=CACHE):
             except OSError:
                 raise OSError("キャッシュを作成中です。すべてのビューアーを閉じて再実行してください") from None
             # Invalidate the cache before deleting data so an interrupted clear can be retried.
-            for name in ("manifest.json", "manifest.tmp"):
+            for name in ("manifest.json", "manifest.tmp", "splat.json", "splat.tmp"):
                 (folder / name).unlink(missing_ok=True)
             for path in folder.iterdir():
-                if re.fullmatch(r"(?:p\d+|t\d+_-?\d+_-?\d+_-?\d+)\.bin", path.name) and path.is_file():
+                if re.fullmatch(r"(?:p\d+|s0|t\d+_-?\d+_-?\d+_-?\d+)\.bin", path.name) and path.is_file():
                     path.unlink()
                     removed += 1
     return removed
@@ -130,7 +132,12 @@ class Dataset:
     def __init__(self, path, cache_root=CACHE):
         self.path = path.resolve(strict=True)
         self.is_e57 = self.path.suffix.lower() == ".e57"
-        if self.is_e57:
+        self.is_splat = is_splat_file(self.path)
+        if self.is_splat:
+            # 3D Gaussian Splatting: one entry with no points, drawn by splat.js instead of the tile pipeline.
+            self.scans = [dict(id=0, name=self.path.stem, count=0, splats=splat_count(self.path))]
+            self.images = []
+        elif self.is_e57:
             self.scans, self.images, self.page = metadata(self.path)
         elif self.path.suffix.lower() == ".las":
             import laspy
@@ -139,7 +146,7 @@ class Dataset:
                 self.scans = [dict(id=0, name=self.path.stem, count=source.header.point_count)]
             self.images = []
         else:
-            raise ValueError("Choose an E57 or LAS file")
+            raise ValueError("Choose an E57, LAS, PLY or SPLAT file")
         stat = self.path.stat()
         self.key = hashlib.sha256(f"v2:{self.path}:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()[:20]
         self.cache = cache_root / self.key
@@ -189,6 +196,9 @@ class Dataset:
             self.error = str(exc)
 
     def prepare_locked(self):
+        if self.is_splat:
+            self.prepare_splats()
+            return
         manifest = self.cache / "manifest.json"
         if manifest.exists():
             data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -208,6 +218,47 @@ class Dataset:
         self.bounds, self.processed = None, 0
         self.preview_counts = [0] * len(self.scans)
         self.build(manifest)
+
+    def prepare_splats(self):
+        """Convert a 3DGS file once into GPU-ready records (splat_io.pack_gpu) under the cache."""
+        manifest = self.cache / "splat.json"
+        if manifest.exists():
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            if data.get("format") == SPLAT_FORMAT:
+                self.origin, self.bounds = data["origin"], data["bounds"]
+                self.scans[0]["splats"] = data["count"]
+                self.tiles = []
+                return
+            manifest.unlink()
+        target = self.cache / "s0.bin"
+        space = shutil.disk_usage(self.cache).free + (target.stat().st_size if target.exists() else 0)
+        if space < self.scans[0]["splats"] * GPU_RECORD * 1.05:
+            raise OSError("キャッシュ用の空き容量が不足しています")
+        count, samples = 0, []
+        with target.open("wb") as out:
+            for chunk in splat_chunks(self.path):
+                if self.stop.is_set():
+                    return
+                # Fully transparent splats never show; dropping them saves GPU memory and sorting time.
+                chunk = chunk[chunk["rgba"][:, 3] > 0]
+                if not len(chunk):
+                    continue
+                if self.origin is None:
+                    self.origin = chunk["xyz"][0].astype(np.float64).tolist()
+                pack_gpu(chunk, self.origin).tofile(out)
+                samples.append(chunk["xyz"][::max(1, len(chunk) // 20000)].astype(np.float64) - self.origin)
+                count += len(chunk)
+        if not count:
+            raise ValueError("表示できるスプラットがありません")
+        # Trained scenes have far-away floaters; fit the view to where most splats are.
+        sample = np.concatenate(samples)
+        self.bounds = [np.percentile(sample, 1, axis=0).tolist(), np.percentile(sample, 99, axis=0).tolist()]
+        self.scans[0]["splats"] = count
+        tmp = manifest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(format=SPLAT_FORMAT, origin=self.origin, bounds=self.bounds, count=count)),
+                       encoding="utf-8")
+        tmp.replace(manifest)
+        self.tiles = []
 
     def e57_chunks(self, e57, i):
         header = e57.get_header(i)
@@ -459,7 +510,9 @@ class Scene:
             if d.error:
                 errors.append(d.error if len(self.datasets) == 1 else f"{d.path.name}: {d.error}")
             files.append(dict(name=d.path.name, scans=ids, total=d.total, processed=d.processed,
-                              ready=d.tiles is not None, error=d.error))
+                              ready=d.tiles is not None, error=d.error,
+                              splats=d.scans[0]["splats"] if d.is_splat else 0,
+                              bounds=[(np.asarray(b) + shift).tolist() for b in d.bounds] if d.bounds else None))
         single = self.datasets[0] if len(self.datasets) == 1 else None
         return dict(key=self.key, name=", ".join(f["name"] for f in files), files=files,
                     canExportE57=bool(single and single.is_e57), scans=scans, images=images, cell=CELL,
@@ -619,6 +672,17 @@ class Viewer:
                     elif scene and len(route) > 1 and route[1] == scene.key:
                         if route[0] == "tiles":
                             self.json(scene.tiles())
+                        elif route[0] == "splats":
+                            ds, local = scene.locate_scan(int(route[2]))
+                            if not ds.is_splat or ds.tiles is None:
+                                raise FileNotFoundError
+                            data = (ds.cache / "s0.bin").read_bytes()
+                            shift = scene.offset(ds)
+                            if any(shift):
+                                records = np.frombuffer(data, np.float32).reshape(-1, 8).copy()
+                                records[:, :3] += shift.astype(np.float32)
+                                data = records.tobytes()
+                            self.send(data, "application/octet-stream")
                         elif route[0] == "image":
                             ds, index = scene.locate_image(int(route[2]))
                             mime, data = ds.panorama(index)
@@ -652,7 +716,7 @@ class Viewer:
                             self.send(shift_points(data, shift), "application/octet-stream")
                         else:
                             self.send_error(404)
-                    elif len(route) == 1 and route[0] in ("", "viewer.js", "viewer.css"):
+                    elif len(route) == 1 and route[0] in ("", "viewer.js", "viewer.css", "splat.js"):
                         file = HERE / (route[0] or "index.html")
                         self.send(file.read_bytes(), mimetypes.guess_type(file.name)[0] + "; charset=utf-8")
                     else:
@@ -796,13 +860,22 @@ def gui(paths):
             if re.fullmatch(r"[0-9a-f]{20}", key) and len(value) <= 12000:
                 settings.setValue(f"clipping/{key}", value)
 
+        @QtCore.pyqtSlot(str, result=str)
+        def splatOrientation(self, name):
+            return settings.value(f"splatUp/{name}", "", type=str)
+
+        @QtCore.pyqtSlot(str, str)
+        def setSplatOrientation(self, name, value):
+            if value in ("z", "y", "-y") and 0 < len(name) <= 260:
+                settings.setValue(f"splatUp/{name}", value)
+
         def pick(self, append):
             datasets = viewer.datasets
             folder = datasets[-1].path.parent if datasets else Path.home() / "Downloads"
             en = self.current_language == "en"
             title = ("Add point clouds" if en else "点群を追加") if append else ("Open point clouds" if en else "点群を開く")
             filenames, _ = QtWidgets.QFileDialog.getOpenFileNames(
-                window, title, str(folder), "Point clouds (*.e57 *.las)" if en else "点群 (*.e57 *.las)")
+                window, title, str(folder), "Point clouds / 3DGS (*.e57 *.las *.ply *.splat)" if en else "点群・3DGS (*.e57 *.las *.ply *.splat)")
             if filenames:
                 threading.Thread(target=viewer.open, args=(filenames, append), daemon=True).start()
 
@@ -826,7 +899,7 @@ def gui(paths):
             if not isinstance(source, QtWidgets.QWidget) or source.window() is not self:
                 return False
             filenames = [u.toLocalFile() for u in event.mimeData().urls()
-                         if u.isLocalFile() and u.toLocalFile().lower().endswith((".e57", ".las"))]
+                         if u.isLocalFile() and u.toLocalFile().lower().endswith((".e57", ".las", ".ply", ".splat"))]
             if not filenames:
                 return False
             if event_type == QtCore.QEvent.Drop:
