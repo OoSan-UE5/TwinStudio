@@ -235,10 +235,12 @@ class Dataset:
         if space < self.scans[0]["splats"] * GPU_RECORD * 1.05:
             raise OSError("キャッシュ用の空き容量が不足しています")
         count, samples = 0, []
+        self.processed = 0
         with target.open("wb") as out:
             for chunk in splat_chunks(self.path):
                 if self.stop.is_set():
                     return
+                self.processed += len(chunk)
                 # Fully transparent splats never show; dropping them saves GPU memory and sorting time.
                 chunk = chunk[chunk["rgba"][:, 3] > 0]
                 if not len(chunk):

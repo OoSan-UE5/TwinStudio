@@ -1301,8 +1301,11 @@ async function poll() {
     const pct = ds.total ? 100*ds.processed/ds.total : 100;
     $('progress').firstElementChild.style.width = pct+'%';
     const splatCount = ds.files.reduce((sum,f) => sum+(f.splats||0),0);
+    const converting = ds.files.find(f => f.splats && !f.ready && !f.error);
     const splatText = splatCount ? format.format(splatCount)+(currentLanguage==='en'?' splats · ':' スプラット · ') : '';
-    $('status').textContent = info.error || ds.error || (ds.ready
+    $('status').textContent = info.error || ds.error || (converting
+      ? (currentLanguage==='en'?'Converting 3DGS  ':'3DGSを変換中  ')+(100*converting.processed/converting.splats).toFixed(1)+'%  ·  '+converting.name
+      : ds.ready
       ? (ds.total || !splatCount ? format.format(ds.total)+(currentLanguage==='en'?' points · ':' 点 · ') : '')+splatText+(currentLanguage==='en'?'using cache':'キャッシュを使用中')
       : (currentLanguage==='en'?'Building display cache  ':'表示用キャッシュを作成中  ')+pct.toFixed(1)+'%  ·  '+format.format(ds.processed)+' / '+format.format(ds.total)+(currentLanguage==='en'?' points':' 点'));
     await updatePreview();
