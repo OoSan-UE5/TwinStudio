@@ -1,0 +1,9 @@
+/cache/
+/packages/
+/.venv/
+/viewer.local.json
+__pycache__/
+*.pyc
+*.e57
+*.las
+*.laz
