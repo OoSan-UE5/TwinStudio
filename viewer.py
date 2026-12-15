@@ -147,7 +147,7 @@ class Dataset:
                 self.scans = [dict(id=0, name=self.path.stem, count=source.header.point_count)]
             self.images = []
         else:
-            raise ValueError("Choose an E57, LAS, LAZ or SPLAT file")
+            raise ValueError("Choose an E57, LAS, LAZ, PLY (3DGS), or SPLAT file")
         stat = self.path.stat()
         self.key = hashlib.sha256(f"v2:{self.path}:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()[:20]
         self.cache = cache_root / self.key

@@ -10,10 +10,10 @@ if errorlevel 1 (
     goto failed
 )
 :dependencies
-if not exist "%VENV%\e57-viewer-las.ready" (
+if not exist "%VENV%\twinstudio-laz.ready" (
     "%PY%" -m pip install -r "%~dp0requirements.txt"
     if errorlevel 1 goto failed
-    type nul > "%VENV%\e57-viewer-las.ready"
+    type nul > "%VENV%\twinstudio-laz.ready"
 )
 if "%~1"=="" (
     "%PY%" "%~dp0viewer.py"

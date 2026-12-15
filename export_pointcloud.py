@@ -1,4 +1,5 @@
-"""Stream clipped E57/LAS point clouds to binary PLY, LAS, or LAZ."""
+"""Stream clipped E57/LAS/LAZ point clouds to binary PLY, LAS, or LAZ."""
+from itertools import chain
 from pathlib import Path
 import os
 import uuid
@@ -6,6 +7,7 @@ import uuid
 import numpy as np
 
 CHUNK_SIZE = 250_000
+PLY_COUNT_WIDTH = 20
 
 
 def _cancel(stop):
@@ -43,11 +45,16 @@ def _e57_chunks(path, stop):
             cart = all("cartesian" + a in fields for a in "XYZ")
             coords = ["cartesian" + a for a in "XYZ"] if cart else ["sphericalRange", "sphericalAzimuth", "sphericalElevation"]
             rgb = [f for f in ("colorRed", "colorGreen", "colorBlue") if f in fields]
+            has_rgb = len(rgb) == 3
+            intensity_name = "intensity" if "intensity" in fields else None
             invalid = "cartesianInvalidState" if cart else "sphericalInvalidState"
-            names = coords + rgb + ([invalid] if invalid in fields else [])
+            names = coords + rgb + ([intensity_name] if intensity_name else []) + ([invalid] if invalid in fields else [])
             prototype = e.StructureNode(source.data3d[index]["points"].prototype())
             field_nodes = {prototype[i].elementName(): prototype[i] for i in range(len(prototype))}
-            arrays = {name: np.empty(CHUNK_SIZE, dtype=np.float64 if name in coords or name in rgb else np.int32) for name in names}
+            arrays = {
+                name: np.empty(CHUNK_SIZE, dtype=np.float64 if name in coords or name in rgb or name == intensity_name else np.int32)
+                for name in names
+            }
             buffers = e.VectorSourceDestBuffer()
             for name, array in arrays.items():
                 buffers.append(e.SourceDestBuffer(source.image_file, name, array, CHUNK_SIZE, True, True))
@@ -65,107 +72,196 @@ def _e57_chunks(path, stop):
                         valid &= arrays[invalid][:n] == 0
                     raw = np.column_stack([arrays[name][:n] for name in coords])
                     valid &= np.isfinite(raw).all(axis=1)
-                    xyz = raw
-                    if not cart:
+                    if not valid.any():
+                        continue
+                    if cart:
+                        xyz = raw
+                    else:
                         r, az, el = raw.T
                         xyz = np.column_stack((r*np.cos(el)*np.cos(az), r*np.cos(el)*np.sin(az), r*np.sin(el)))
                     xyz = xyz @ rotation.T + translation
                     xyz = xyz[valid]
-                    colors = np.tile(np.array([200, 210, 225], dtype=np.uint8), (len(xyz), 1))
-                    if len(rgb) == 3:
-                        for channel, name in enumerate(rgb):
+                    colors = None
+                    if has_rgb:
+                        colors = np.empty((len(xyz), 3), dtype=np.uint8)
+                        for channel, name in enumerate(("colorRed", "colorGreen", "colorBlue")):
                             node = field_nodes[name]
                             vals = arrays[name][:n][valid]
                             lower, upper = node.minimum(), node.maximum()
                             colors[:, channel] = np.clip((vals-lower) * (255/max(1, upper-lower)), 0, 255).astype(np.uint8)
-                    yield xyz, colors, None
+                    intensity = None
+                    if intensity_name:
+                        node = field_nodes[intensity_name]
+                        intensity = arrays[intensity_name][:n][valid].astype(np.float64, copy=False)
+                        if isinstance(node, e.ScaledIntegerNode):
+                            intensity = intensity * node.scale() + node.offset()
+                    yield xyz, {"colors": colors, "intensity": intensity}, None
             finally:
                 reader.close()
 
 
 def _iter_source(path, stop):
-    if path.suffix.lower() == ".e57":
+    suffix = path.suffix.lower()
+    if suffix == ".e57":
         yield from _e57_chunks(path, stop)
-    elif path.suffix.lower() == ".las":
+    elif suffix in {".las", ".laz"}:
         yield from _las_chunks(path, stop)
     else:
-        raise ValueError("Only E57 and LAS source files can be clipped-exported")
+        raise ValueError("Only E57, LAS, and LAZ source files can be clipped-exported")
+
+
+def _source_has_rgb(path):
+    suffix = path.suffix.lower()
+    if suffix in {".las", ".laz"}:
+        import laspy
+        with laspy.open(str(path)) as reader:
+            names = set(reader.header.point_format.dimension_names)
+        return all(name in names for name in ("red", "green", "blue"))
+    from pye57 import E57
+    with E57(str(path)) as source:
+        for index in range(source.scan_count):
+            fields = set(source.get_header(index).point_fields)
+            if all(name in fields for name in ("colorRed", "colorGreen", "colorBlue")):
+                return True
+    return False
+
+
+def _source_has_intensity(path):
+    if path.suffix.lower() in {".las", ".laz"}:
+        return True  # All LAS point formats expose the standard intensity dimension.
+    from pye57 import E57
+    with E57(str(path)) as source:
+        return any("intensity" in set(source.get_header(i).point_fields) for i in range(source.scan_count))
+
+
+def _ply_dtype(has_rgb):
+    fields = [("x", "<f8"), ("y", "<f8"), ("z", "<f8")]
+    if has_rgb:
+        fields.extend((name, "u1") for name in ("red", "green", "blue"))
+    return np.dtype(fields)
+
+
+def _colors_for_chunk(data, mask, has_rgb):
+    if not has_rgb:
+        return None
+    if isinstance(data, dict):
+        colors = data["colors"]
+        if colors is None:
+            return np.zeros((int(mask.sum()), 3), dtype=np.uint8)
+        return colors[mask]
+    names = data.point_format.dimension_names
+    if all(name in names for name in ("red", "green", "blue")):
+        points = data[mask]
+        return np.column_stack((points.red >> 8, points.green >> 8, points.blue >> 8)).astype(np.uint8)
+    return np.zeros((int(mask.sum()), 3), dtype=np.uint8)
+
+
+def _intensity_for_chunk(data, mask):
+    if isinstance(data, dict):
+        values = data["intensity"]
+        if values is None:
+            return np.zeros(int(mask.sum()), dtype=np.uint16)
+        values = values[mask]
+        finite = values[np.isfinite(values)]
+        if finite.size and finite.min() >= 0 and finite.max() <= 1:
+            values = values * 65535
+        return np.clip(np.rint(values), 0, 65535).astype(np.uint16)
+    return np.asarray(data[mask].intensity, dtype=np.uint16)
 
 
 def export_points(source_path, destination, payload, stop, report):
-    """Write PLY/LAS/LAZ using a two-pass stream for safe coordinate bounds."""
+    """Write PLY/LAS/LAZ in one point-data pass, without pre-scanning bounds."""
     import laspy
     from export_e57 import selection
     source_path, destination = Path(source_path), Path(destination)
     fmt = destination.suffix.lower()
+    source_fmt = source_path.suffix.lower()
     if fmt not in {".ply", ".las", ".laz"}:
         raise ValueError("Choose PLY, LAS, or LAZ")
     if destination.resolve() == source_path.resolve() or destination.exists():
         raise FileExistsError("Choose a new output filename")
+    if source_fmt not in {".e57", ".las", ".laz"}:
+        raise ValueError("Only E57, LAS, and LAZ source files can be clipped-exported")
+
     config = selection(payload)
+    has_rgb = _source_has_rgb(source_path)
+    has_intensity = _source_has_intensity(source_path)
     temp = destination.with_name(f".{destination.stem}.{uuid.uuid4().hex}.partial{fmt}")
-    total = written = 0
+    written = 0
     try:
-        # First pass establishes bounds for a valid LAS coordinate scale/offset.
-        low, high = np.full(3, np.inf), np.full(3, -np.inf)
-        for xyz, data, _ in _iter_source(source_path, stop):
-            mask = _mask(xyz, config)
-            if mask.any():
-                selected = xyz[mask]
-                low = np.minimum(low, selected.min(axis=0)); high = np.maximum(high, selected.max(axis=0))
-                total += int(mask.sum())
-        if not total:
-            raise ValueError("No points fall inside the selected export region")
-        _cancel(stop)
+        iterator = iter(_iter_source(source_path, stop))
+        first = next(iterator, None)
+        if first is None:
+            raise ValueError("The source contains no readable points")
+        chunks = chain((first,), iterator)
+
         if fmt == ".ply":
-            with temp.open("wb") as out:
-                out.write(("ply\nformat binary_little_endian 1.0\nelement vertex %d\n" % total +
-                           "property double x\nproperty double y\nproperty double z\n" +
-                           "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n").encode("ascii"))
-                dtype = np.dtype([("x", "<f8"), ("y", "<f8"), ("z", "<f8"),
-                                  ("red", "u1"), ("green", "u1"), ("blue", "u1")])
-                for xyz, data, _ in _iter_source(source_path, stop):
+            dtype = _ply_dtype(has_rgb)
+            with temp.open("w+b") as out:
+                header = ("ply\nformat binary_little_endian 1.0\n" +
+                          f"element vertex {0:0{PLY_COUNT_WIDTH}d}\n" +
+                          "property double x\nproperty double y\nproperty double z\n")
+                if has_rgb:
+                    header += "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+                header += "end_header\n"
+                out.write(header.encode("ascii"))
+                count_position = len("ply\nformat binary_little_endian 1.0\nelement vertex ".encode("ascii"))
+                for xyz, data, _ in chunks:
+                    _cancel(stop)
                     mask = _mask(xyz, config)
-                    if not mask.any(): continue
-                    colors = data[mask] if isinstance(data, np.ndarray) and data.ndim == 2 else None
-                    if colors is None:
-                        points = data[mask]
-                        colors = np.column_stack((points.red >> 8, points.green >> 8, points.blue >> 8)) if all(n in points.point_format.dimension_names for n in ("red", "green", "blue")) else np.tile([200,210,225], (len(points),1))
+                    if not mask.any():
+                        continue
                     arr = np.empty(int(mask.sum()), dtype=dtype)
                     arr["x"], arr["y"], arr["z"] = xyz[mask].T
-                    arr["red"], arr["green"], arr["blue"] = colors.T
-                    arr.tofile(out); written += len(arr)
-                    report(f"Writing PLY · {written:,} / {total:,} points")
+                    if has_rgb:
+                        colors = _colors_for_chunk(data, mask, True)
+                        arr["red"], arr["green"], arr["blue"] = colors.T
+                    arr.tofile(out)
+                    written += len(arr)
+                    report(f"Writing PLY · {written:,} points")
+                if not written:
+                    raise ValueError("No points fall inside the selected export region")
+                _cancel(stop)
+                out.seek(count_position)
+                out.write(f"{written:0{PLY_COUNT_WIDTH}d}".encode("ascii"))
         else:
-            # LAS source retains its original point format and extra dimensions.
-            if source_path.suffix.lower() == ".las":
+            if source_fmt in {".las", ".laz"}:
                 with laspy.open(str(source_path)) as reader:
                     out_header = reader.header.copy()
             else:
-                has_rgb = True
-                out_header = laspy.LasHeader(point_format=3, version="1.2")
+                first_xyz = first[0]
+                first_mask = _mask(first_xyz, config)
+                anchor = first_xyz[np.flatnonzero(first_mask)[0]] if first_mask.any() else first_xyz[0]
+                point_format = 3 if has_rgb else 0
+                out_header = laspy.LasHeader(point_format=point_format, version="1.2")
                 out_header.scales = np.array([0.001, 0.001, 0.001])
-                out_header.offsets = np.floor(low / 1000) * 1000
+                out_header.offsets = np.floor(anchor / 1000) * 1000
             with laspy.open(str(temp), mode="w", header=out_header, do_compress=(fmt == ".laz")) as writer:
-                for xyz, data, _ in _iter_source(source_path, stop):
+                for xyz, data, _ in chunks:
+                    _cancel(stop)
                     mask = _mask(xyz, config)
-                    if not mask.any(): continue
-                    if source_path.suffix.lower() == ".las":
+                    if not mask.any():
+                        continue
+                    if source_fmt in {".las", ".laz"}:
                         writer.write_points(data[mask])
                     else:
-                        points = laspy.ScaleAwarePointRecord.zeros(int(mask.sum()), point_format=out_header.point_format,
-                                                                        scales=out_header.scales, offsets=out_header.offsets)
+                        points = laspy.ScaleAwarePointRecord.zeros(
+                            int(mask.sum()), point_format=out_header.point_format,
+                            scales=out_header.scales, offsets=out_header.offsets)
                         points.x, points.y, points.z = xyz[mask].T
-                        colors = data[mask]
-                        points.red = colors[:,0].astype(np.uint16) * 257
-                        points.green = colors[:,1].astype(np.uint16) * 257
-                        points.blue = colors[:,2].astype(np.uint16) * 257
+                        if has_rgb:
+                            colors = _colors_for_chunk(data, mask, True)
+                            points.red = colors[:, 0].astype(np.uint16) * 257
+                            points.green = colors[:, 1].astype(np.uint16) * 257
+                            points.blue = colors[:, 2].astype(np.uint16) * 257
+                        if has_intensity:
+                            points.intensity = _intensity_for_chunk(data, mask)
                         writer.write_points(points)
                     written += int(mask.sum())
-                    report(f"Writing {fmt[1:].upper()} · {written:,} / {total:,} points")
+                    report(f"Writing {fmt[1:].upper()} · {written:,} points")
+            if not written:
+                raise ValueError("No points fall inside the selected export region")
         _cancel(stop)
-        if written != total:
-            raise OSError("The exported point count did not match the selected point count")
         os.replace(temp, destination)
         return written
     finally:
