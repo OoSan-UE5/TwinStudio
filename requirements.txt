@@ -4,3 +4,4 @@ pyquaternion==0.9.9
 PyQt5==5.15.10
 PyQtWebEngine==5.15.6
 laspy==2.7.0
+lazrs==0.6.2

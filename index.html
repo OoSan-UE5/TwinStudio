@@ -55,9 +55,10 @@
     </div>
     <small id="clipStatus" role="status"></small>
     <div class="effect"><label class="check"><input id="clipContext" type="checkbox" disabled> 断面外を薄く表示</label><input id="clipContextStrength" type="range" min="1" max="35" value="12" aria-label="断面外の点群の濃さ" disabled></div>
+    <label>書き出し形式 <select id="exportFormat" disabled><option value="e57">E57</option><option value="ply">PLY</option><option value="las">LAS</option><option value="laz">LAZ</option></select></label>
     <label>書き出し範囲 <select id="exportMode" disabled><option value="keep">断面内を残す</option><option value="remove">断面内を除く</option></select></label>
     <div class="clip-tools">
-      <button id="exportE57" disabled>E57に書き出す…</button>
+      <button id="exportE57" disabled>書き出す…</button>
       <button id="exportCancel" hidden>中止</button>
     </div>
     <small id="exportStatus" role="status" hidden></small>

@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE / "packages"))
 import numpy as np
 from pye57 import E57, libe57
 from export_e57 import export_e57
+from export_pointcloud import export_points
 from splat_io import GPU_RECORD, is_splat_file, pack_gpu, splat_chunks, splat_count
 
 CELL = 8
@@ -139,14 +140,14 @@ class Dataset:
             self.images = []
         elif self.is_e57:
             self.scans, self.images, self.page = metadata(self.path)
-        elif self.path.suffix.lower() == ".las":
+        elif self.path.suffix.lower() in (".las", ".laz"):
             import laspy
 
             with laspy.open(self.path) as source:
                 self.scans = [dict(id=0, name=self.path.stem, count=source.header.point_count)]
             self.images = []
         else:
-            raise ValueError("Choose an E57, LAS, PLY or SPLAT file")
+            raise ValueError("Choose an E57, LAS, LAZ or SPLAT file")
         stat = self.path.stat()
         self.key = hashlib.sha256(f"v2:{self.path}:{stat.st_size}:{stat.st_mtime_ns}".encode()).hexdigest()[:20]
         self.cache = cache_root / self.key
@@ -517,7 +518,9 @@ class Scene:
                               bounds=[(np.asarray(b) + shift).tolist() for b in d.bounds] if d.bounds else None))
         single = self.datasets[0] if len(self.datasets) == 1 else None
         return dict(key=self.key, name=", ".join(f["name"] for f in files), files=files,
-                    canExportE57=bool(single and single.is_e57), scans=scans, images=images, cell=CELL,
+                    canExportE57=bool(single and (single.is_e57 or single.path.suffix.lower() in (".las", ".laz")) and not single.is_splat),
+                    exportFormats=( ["e57", "ply", "las", "laz"] if single and single.is_e57 else (["ply", "las", "laz"] if single and single.path.suffix.lower() in (".las", ".laz") else [])),
+                    scans=scans, images=images, cell=CELL,
                     total=sum(d.total for d in self.datasets), processed=sum(d.processed for d in self.datasets if not d.is_splat),
                     error=" / ".join(errors) or None, preview=preview,
                     bounds=[low.tolist(), high.tolist()] if np.isfinite(low).all() else None,
@@ -794,14 +797,21 @@ def gui(paths):
                 self.clear_cache_requested = True
                 window.close()
 
-        @QtCore.pyqtSlot(str, str)
-        def exportSelection(self, key, value):
+        @QtCore.pyqtSlot(str, str, str)
+        def exportSelection(self, key, value, file_format):
             dataset = viewer.dataset
             if not dataset or dataset.key != key or dataset.origin is None or viewer.origin != dataset.origin:
                 self.exportStatus.emit("Open a point cloud to export." if self.current_language == "en" else "書き出す点群を開いてください", False)
                 return
-            if not dataset.is_e57:
-                self.exportStatus.emit("Clipping export is supported for E57 files." if self.current_language == "en" else "クリッピング結果の書き出しはE57に対応しています", False)
+            file_format = file_format.lower().lstrip(".")
+            if file_format not in {"e57", "ply", "las", "laz"}:
+                self.exportStatus.emit("Unsupported export format." if self.current_language == "en" else "対応していない書き出し形式です", False)
+                return
+            if file_format == "e57" and not dataset.is_e57:
+                self.exportStatus.emit("E57 export requires an E57 source file." if self.current_language == "en" else "E57書き出しにはE57形式の元ファイルが必要です", False)
+                return
+            if dataset.is_splat:
+                self.exportStatus.emit("3DGS export is not supported." if self.current_language == "en" else "3DGSの書き出しには対応していません", False)
                 return
             if self.export_worker and self.export_worker.is_alive():
                 return
@@ -812,27 +822,35 @@ def gui(paths):
             except (TypeError, ValueError, KeyError):
                 self.exportStatus.emit("Could not read clipping settings." if self.current_language == "en" else "断面の設定を読み取れませんでした", False)
                 return
-            suggested = dataset.path.with_name(dataset.path.stem + suffix + ".e57")
+            suggested = dataset.path.with_name(dataset.path.stem + suffix + "." + file_format)
+            filters = {"e57": "E57 files (*.e57)", "ply": "PLY files (*.ply)", "las": "LAS files (*.las)", "laz": "LAZ files (*.laz)"}
+            labels = {"e57": "E57", "ply": "PLY", "las": "LAS", "laz": "LAZ"}
             filename, _ = QtWidgets.QFileDialog.getSaveFileName(
-                window, "Export to E57" if self.current_language == "en" else "E57 に書き出す", str(suggested), "E57 files (*.e57)" if self.current_language == "en" else "E57 (*.e57)",
-                options=QtWidgets.QFileDialog.DontConfirmOverwrite)
+                window, ("Export to " if self.current_language == "en" else "書き出し: ") + labels[file_format],
+                str(suggested), filters[file_format], options=QtWidgets.QFileDialog.DontConfirmOverwrite)
             if not filename:
                 return
             destination = Path(filename)
-            if not destination.suffix:
-                destination = destination.with_suffix(".e57")
+            if destination.suffix.lower() != "." + file_format:
+                destination = destination.with_suffix("." + file_format)
             self.export_stop.clear()
-            self.exportStatus.emit("Starting E57 export" if self.current_language == "en" else "E57書き出しを開始しています", True)
+            self.exportStatus.emit(("Starting " + labels[file_format] + " export") if self.current_language == "en" else labels[file_format] + "書き出しを開始しています", True)
 
             def run():
                 try:
-                    count, photos = export_e57(dataset.path, destination, payload, self.export_stop,
-                                               lambda text: self.exportStatus.emit(text, True))
-                    status = (f"Saved {destination.name} · {count:,} points · {photos:,} images" if self.current_language == "en" else f"保存済み {destination.name} · {count:,} 点 · 画像 {photos:,} 枚")
+                    if file_format == "e57":
+                        count, photos = export_e57(dataset.path, destination, payload, self.export_stop,
+                                                   lambda text: self.exportStatus.emit(text, True))
+                        detail = f"{count:,} points · {photos:,} images"
+                    else:
+                        count = export_points(dataset.path, destination, payload, self.export_stop,
+                                              lambda text: self.exportStatus.emit(text, True))
+                        detail = f"{count:,} points"
+                    status = (f"Saved {destination.name} · {detail}" if self.current_language == "en" else f"保存済み {destination.name} · {detail}")
                 except InterruptedError as error:
                     status = str(error)
                 except Exception as error:
-                    status = f"E57 export failed · {error}" if self.current_language == "en" else f"E57書き出し失敗 · {error}"
+                    status = (f"{labels[file_format]} export failed · {error}" if self.current_language == "en" else f"{labels[file_format]}書き出し失敗 · {error}")
                 self.exportStatus.emit(status, False)
 
             self.export_worker = threading.Thread(target=run, daemon=True)
@@ -877,7 +895,7 @@ def gui(paths):
             en = self.current_language == "en"
             title = ("Add point clouds" if en else "点群を追加") if append else ("Open point clouds" if en else "点群を開く")
             filenames, _ = QtWidgets.QFileDialog.getOpenFileNames(
-                window, title, str(folder), "Point clouds / 3DGS (*.e57 *.las *.ply *.splat)" if en else "点群・3DGS (*.e57 *.las *.ply *.splat)")
+                window, title, str(folder), "Point clouds / 3DGS (*.e57 *.las *.laz *.ply *.splat)" if en else "点群・3DGS (*.e57 *.las *.laz *.ply *.splat)")
             if filenames:
                 threading.Thread(target=viewer.open, args=(filenames, append), daemon=True).start()
 
@@ -901,7 +919,7 @@ def gui(paths):
             if not isinstance(source, QtWidgets.QWidget) or source.window() is not self:
                 return False
             filenames = [u.toLocalFile() for u in event.mimeData().urls()
-                         if u.isLocalFile() and u.toLocalFile().lower().endswith((".e57", ".las", ".ply", ".splat"))]
+                         if u.isLocalFile() and u.toLocalFile().lower().endswith((".e57", ".las", ".laz", ".ply", ".splat"))]
             if not filenames:
                 return False
             if event_type == QtCore.QEvent.Drop:
@@ -979,7 +997,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if args.build_cache:
         if not args.paths:
-            parser.error("--build-cache requires an E57 or LAS path")
+            parser.error("--build-cache requires an E57, LAS or LAZ path")
         for path in args.paths:
             dataset = Dataset(path)
             dataset.start()
