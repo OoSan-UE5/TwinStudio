@@ -91,10 +91,21 @@ def _e57_chunks(path, stop):
                             colors[:, channel] = np.clip((vals-lower) * (255/max(1, upper-lower)), 0, 255).astype(np.uint8)
                     intensity = None
                     if intensity_name:
+                        # SourceDestBuffer(doScaling=True) already returns scaled values.
+                        # Normalize against the field's fixed limits for the entire scan,
+                        # rather than applying scale/offset again or using chunk extrema.
                         node = field_nodes[intensity_name]
-                        intensity = arrays[intensity_name][:n][valid].astype(np.float64, copy=False)
-                        if isinstance(node, e.ScaledIntegerNode):
-                            intensity = intensity * node.scale() + node.offset()
+                        values = arrays[intensity_name][:n][valid].astype(np.float64, copy=False)
+                        lower, upper = float(node.minimum()), float(node.maximum())
+                        value_range = upper - lower
+                        if value_range > 0:
+                            intensity = np.clip(
+                                np.rint((values - lower) * (65535.0 / value_range)),
+                                0, 65535,
+                            ).astype(np.uint16)
+                        else:
+                            # A constant-valued intensity field has no range to normalize.
+                            intensity = np.zeros(values.shape, dtype=np.uint16)
                     yield xyz, {"colors": colors, "intensity": intensity}, None
             finally:
                 reader.close()
